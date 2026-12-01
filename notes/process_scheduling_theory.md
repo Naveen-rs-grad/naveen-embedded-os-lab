@@ -339,3 +339,77 @@ The OS and hardware have different responsibilities here. The task scheduler cho
 
 Utilization tells you how much idle time exists. The placement of jobs tells you whether that time is usable for sleep.
 
+## Scheduling problems
+
+### Readers writers problem
+
+Problem: Imagine two people reading a train timetable while a third person updates it. Both readers can look at it together. But if someone reads halfway through the update, they might see the new departure time with the old platform number.
+
+Solution: Give readers shared access and the writer exclusive access.
+- To read: If nobody is writing, readers can read together.
+- To write: Wait until the readers finish. Then update the whole timetable while everyone else waits.
+- When the update is complete: Let readers back in.
+In an RTOS, a reader–writer lock enforces these rules for tasks sharing data.
+
+Example : Imagine a display task and a logger task reading the same timetable. An update task changes a train’s departure from 9:00 on platform 2 to 10:00 on platform 5. We want each reader to see one complete pair.
+
+Here’s the locking part in C using pthreads. Both reader tasks call read_schedule(). The update task calls update_schedule().
+
+```
+#include <pthread.h>
+#include <stdio.h>
+
+typedef struct {
+    int hour;
+    int platform;
+} Schedule;
+
+static Schedule schedule = { .hour = 9, .platform = 2 };
+static pthread_rwlock_t lock = PTHREAD_RWLOCK_INITIALIZER;
+
+void read_schedule(void)
+{
+    pthread_rwlock_rdlock(&lock);       // Take the shared read lock
+    Schedule snapshot = schedule;       // Copy both fields together under the lock
+    pthread_rwlock_unlock(&lock);
+
+    printf("Train at %02d:00 on platform %d\n",
+           snapshot.hour, snapshot.platform);
+}
+
+void update_schedule(void)
+{
+    pthread_rwlock_wrlock(&lock);       // Take the exclusive write lock
+    schedule.hour = 10;
+    schedule.platform = 5;
+    pthread_rwlock_unlock(&lock);       // Both changes are complete
+}
+```
+
+## Dining philosophers
+
+Five people sit around a circular table. There is one fork between each pair of neighbors. Each person needs both adjacent forks to eat.
+
+Suppose everyone picks up the fork on their left. Now each person holds one fork and waits for the fork on their right. But that fork is already held by their neighbor. If nobody puts a fork down until they eat, everyone waits forever. That’s deadlock.
+What does this look like in firmware?
+Think of each philosopher as a task and each fork as a mutex. You only need two tasks to see the same problem:
+
+| Step | Display task | Logger task |
+|---|---|---|
+| 1 | Locks the **SPI bus** | Locks the **buffer** |
+| 2 | Waits for the **buffer** | Waits for the **SPI bus** |
+
+Both tasks need both resources to finish. Each holds the lock the other needs.
+One solution — agree on a lock order
+Require every task to lock the SPI bus first, then the buffer.
+
+```
+// Both tasks use this order whenever they need both resources.
+pthread_mutex_lock(&spi_lock);
+pthread_mutex_lock(&buffer_lock);
+
+/* Use the SPI bus and the shared buffer. */
+
+pthread_mutex_unlock(&buffer_lock);
+pthread_mutex_unlock(&spi_lock);
+```
